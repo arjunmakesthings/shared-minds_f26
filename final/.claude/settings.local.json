@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "defaultMode": "acceptEdits",
+    "allow": [
+      "Read(//Users/a/data/itp/sem-3/shared-minds/sm_git-repo/final/**)",
+      "Edit(//Users/a/data/itp/sem-3/shared-minds/sm_git-repo/final/**)",
+      "Bash"
+    ],
+    "deny": [
+      "Bash(node server.js*)",
+      "Bash(node */server.js*)",
+      "Bash(npm start*)",
+      "Bash(npm run dev*)",
+      "Bash(npx serve*)",
+      "Bash(python* -m http.server*)",
+      "Bash(git push*)",
+      "Bash(rm -rf*)"
+    ]
+  }
+}
