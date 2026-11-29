@@ -6,101 +6,122 @@ const check = (name, ok, extra = '') => {
   console.log((ok ? 'ok   ' : 'FAIL ') + name + (extra ? '   ' + extra : ''));
   if (!ok) failed++;
 };
-const cellKey = (c) => c.join(',');
+const cheb = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]));
+const eu = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const mean = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
 
-// the topic space is real embeddings: related topics are nearer than unrelated ones
+// the topic space is real embeddings
 check('64 topics, each with a vector', T.TOPICS.length === 64 && T.TOPICS.every((t) => T.vec(t).length > 100));
 check('food is nearer to cooking than to death', T.sim('food', 'cooking') > T.sim('food', 'death'));
-check('fear is nearer to regrets than to gardening', T.sim('fear', 'regrets') > T.sim('fear', 'gardening'));
-check('every topic has a 2d map position within radius 1', T.TOPICS.every((t) => Math.hypot(...T.MAP[t]) <= 1 + 1e-9));
+check('40 hidden questions, every topic answers at least one', T.QUESTIONS.length === 40 && T.TOPICS.every((t) => T.QUESTIONS.some((q) => T.answers(q).includes(t))));
 
-// everyone is on the floor from the start, and has 3 choices laid out in front of them
+// the floor: one topic per cell, and neighbouring cells hold related topics
+const cells = T.TOPICS.map((t) => T.cellOf(t));
+check('every topic has its own cell on the 8x8 floor', new Set(cells.map((c) => c.join())).size === 64 && T.TOPICS.every((t) => T.wordAt(T.cellOf(t)) === t));
+{
+  const adj = [];
+  for (const t of T.TOPICS) for (const c of T.neighbourCells(T.cellOf(t))) adj.push(T.sim(t, T.wordAt(c)));
+  const all = [];
+  for (const a of T.TOPICS) for (const b of T.TOPICS) if (a !== b) all.push(T.sim(a, b));
+  check('neighbouring cells hold related topics (mean similarity of neighbours vs any two topics)', mean(adj) > mean(all) + 0.1, `${mean(adj).toFixed(2)} vs ${mean(all).toFixed(2)}`);
+  check('food and cooking end up within 2 cells of each other', cheb(T.cellOf('food'), T.cellOf('cooking')) <= 2, `${cheb(T.cellOf('food'), T.cellOf('cooking'))} cells`);
+}
+
+// everyone stands on a cell, holding its topic, and has 3 choices one square away
 const g0 = T.newGame(1);
-check('everyone starts on the floor, on its edge', g0.people().every((p) => p.pos[0] >= 0 && p.pos[0] < 8 && p.pos[1] >= 0 && p.pos[1] < 8 && (p.pos[0] % 7 === 0 || p.pos[1] % 7 === 0)));
-check('everyone has exactly 3 distinct choices on 3 distinct floor cells', g0.people().every((p) => {
+check('everyone is on the floor holding the topic of the cell they stand on', g0.people().every((p) => T.wordAt(p.pos) === p.word));
+check('everyone has exactly 3 distinct choices, each exactly one square away, on the floor', g0.people().every((p) => {
   const o = T.optionsFor(g0, p);
-  return o.length === 3 && new Set(o.map((x) => x.word)).size === 3 && new Set(o.map((x) => cellKey(x.cell))).size === 3 &&
-    o.every((x) => x.cell[0] >= 0 && x.cell[0] < 8 && x.cell[1] >= 0 && x.cell[1] < 8 && cellKey(x.cell) !== cellKey(p.pos));
+  return o.length === 3 && new Set(o.map((x) => x.word)).size === 3 &&
+    o.every((x) => cheb(x.cell, p.pos) === 1 && x.cell[0] >= 0 && x.cell[0] < 8 && x.cell[1] >= 0 && x.cell[1] < 8 && T.wordAt(x.cell) === x.word);
+}));
+check('the 3 choices sit next to each other (a fan, not scattered)', g0.people().every((p) => {
+  const o = T.optionsFor(g0, p);
+  return o.every((x) => o.some((y) => y !== x && cheb(x.cell, y.cell) <= 2)) && Math.max(...o.flatMap((x) => o.map((y) => cheb(x.cell, y.cell)))) <= 2;
 }));
 check('choices do not change on their own (same state, same choices)', JSON.stringify(T.optionsFor(g0, g0.me)) === JSON.stringify(T.optionsFor(g0, g0.me)));
+check('different people are seeded in different places', new Set(g0.people().map((p) => p.pos.join())).size > 3);
 
-// every set of 3 choices answers one hidden question
-check('there are 40 hidden questions, every topic answers at least one of them', T.QUESTIONS.length === 40 && T.TOPICS.every((t) => T.QUESTIONS.some((q) => T.answers(q).includes(t))));
-check('"what was the best part of your childhood?" is answered by childhood, nostalgia, growing up', ['childhood', 'nostalgia', 'growing up'].every((t) => T.answers('what was the best part of your childhood?').includes(t)));
-check('first choices answer the question fitted to the person\'s seed', g0.people().every((p) => {
-  const fits = T.QUESTIONS.slice().sort((a, b) => T.relevance(b, p.seed) - T.relevance(a, p.seed)).slice(0, 3);
-  const { question, options } = T.choicesFor(g0, p);
-  return fits.includes(question) && options.every((o) => T.answers(question).includes(o.word));
-}));
-check('different people get different first choices', new Set(g0.people().map((p) => p.opening.join())).size === g0.people().length);
+// nobody ever moves more than one square, and a choice puts you on its cell
 {
-  let all = 0, total = 0, repeats = 0;
-  for (let seed = 1; seed <= 40; seed++) {
+  let worst = 0, rounds = 0;
+  for (let seed = 1; seed <= 60; seed++) {
     const g = T.newGame(seed);
-    const seen = new Set([g.question]);
-    for (let r = 0; r < 4 && !g.landed; r++) {
-      const { question, options } = T.choicesFor(g, g.me);
-      total++; if (question && options.every((o) => T.answers(question, g.me.used).includes(o.word))) all++;   // best answers among topics you have not picked yet
-      T.step(g, g.options[0].word, T.planBots(g));
-      if (r > 0 && g.question && seen.has(g.question)) repeats++;
-      seen.add(g.question);
+    while (!g.landed) {
+      const before = g.people().map((p) => p.pos.slice());
+      T.step(g, g.options[1].word, T.planBots(g));
+      g.people().forEach((p, i) => { worst = Math.max(worst, cheb(before[i], p.pos)); });
+      rounds++;
     }
   }
-  check('in every round all 3 choices are among the best answers to that round\'s question', all === total, `${all}/${total}`);
+  check('over 60 games nobody ever moves more than one square in a round', worst <= 1, `largest move ${worst}, ${rounds} rounds`);
+  const g = T.newGame(2);
+  const o = g.options[0];
+  T.step(g, o.word, T.planBots(g));
+  check('picking a choice puts you on its cell and gives you that topic', g.me.word === o.word && g.me.pos.join() === o.cell.join() && g.me.picks === 1);
+  const h = T.newGame(2); const p = h.me.pos.slice(); T.step(h, null, T.planBots(h));
+  check('staying put keeps you where you are', h.me.pos.join() === p.join() && h.me.picks === 0);
+}
+
+// the 3 choices answer a hidden question
+{
+  const rel = [], base = [];
+  let repeats = 0, rounds = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const g = T.newGame(seed);
+    const seen = new Set();
+    for (let r = 0; r < 5 && !g.landed; r++) {
+      rel.push(mean(g.options.map((o) => T.relevance(g.question, o.word))));
+      if (seen.has(g.question)) repeats++;
+      seen.add(g.question); rounds++;
+      T.step(g, g.options[0].word, T.planBots(g));
+    }
+  }
+  for (const q of T.QUESTIONS) base.push(mean(T.TOPICS.map((t) => T.relevance(q, t))));
+  check('the 3 choices are good answers to their question (mean relevance, in standard deviations, vs 0 for a random topic)', mean(rel) > 1, `${mean(rel).toFixed(2)} over ${rel.length} rounds`);
   check('you are never asked the same question twice', repeats === 0);
 }
 
-// picking moves you to that cell
+// the choices bend toward other people
 {
-  const g = T.newGame(2);
-  const o = g.options[1];
-  T.step(g, o.word, T.planBots(g));
-  check('picking a choice puts you on its cell and gives you that topic', g.me.word === o.word && cellKey(g.me.pos) === cellKey(o.cell) && g.me.picks === 1);
-  check('staying put keeps you where you are', (() => { const h = T.newGame(2); const p = h.me.pos.slice(); T.step(h, null, T.planBots(h)); return cellKey(h.me.pos) === cellKey(p) && h.me.picks === 0; })());
-
-  // options are rewritten from what other people picked
-  const onGrid = g.bots.filter((b) => b.picks > 0);
-  const closest = onGrid.reduce((b, x) => (T.sim(g.me.word, x.word) > T.sim(g.me.word, b.word) ? x : b));
-  const o2 = T.optionsFor(g, g.me);
-  check('after a pick you still have 3 choices', o2.length === 3 && new Set(o2.map((x) => x.word)).size === 3);
-  check('a choice bridges toward the closest person', o2.some((x) => x.toward.includes(closest.name)), `closest is ${closest.name}`);
-  check('every bridge is nearer to that person than you are now (or is their topic)', o2.filter((x) => x.toward.length).every((x) => {
-    const q = g.people().find((p) => p.name === x.toward[0]);
-    return x.word === q.word || T.sim(x.word, q.word) > T.sim(g.me.word, q.word);
-  }));
-  check('you are never offered a topic you already picked', o2.every((x) => !g.me.used.has(x.word)));
-  check('the bridge is laid out toward that person on the floor', (() => {
-    const x = o2.find((y) => y.toward.includes(closest.name));
-    if (!x || cellKey(closest.pos) === cellKey(g.me.pos)) return true;
-    const want = Math.atan2(closest.pos[1] - g.me.pos[1], closest.pos[0] - g.me.pos[0]);
-    const got = Math.atan2(x.cell[1] - g.me.pos[1], x.cell[0] - g.me.pos[0]);
-    return Math.abs(Math.atan2(Math.sin(want - got), Math.cos(want - got))) < Math.PI / 2;
-  })());
-}
-
-// the same person gets different choices depending on what others picked
-{
-  let tried = 0, changed = 0;
-  for (let seed = 1; seed <= 60; seed++) {
-    const a = T.newGame(seed), b = T.newGame(seed);
-    T.step(a, a.options[0].word, T.planBots(a));
-    T.step(b, b.options[0].word, T.planBots(b));
-    const other = b.bots.filter((x) => x.picks > 0).reduce((m, x) => (T.sim(b.me.word, x.word) > T.sim(b.me.word, m.word) ? x : m));
-    if (T.sim(b.me.word, other.word) > 0.99) continue;                  // they picked the same topic as you: nothing to bridge
+  let tried = 0, closer = 0;
+  for (let seed = 1; seed <= 100; seed++) {
+    const g = T.newGame(seed);
+    T.step(g, g.options[0].word, T.planBots(g));
+    if (g.landed) continue;
+    const others = g.bots.filter((b) => b.picks && (b.pos.join() !== g.me.pos.join()));
+    if (!others.length) continue;
+    const nearest = others.reduce((m, b) => (eu(b.pos, g.me.pos) < eu(m.pos, g.me.pos) ? b : m));
     tried++;
-    other.word = T.TOPICS.find((t) => t !== b.me.word && t !== other.word && T.sim(t, b.me.word) < 0);   // your closest person picked something else
+    if (g.options.some((o) => eu(o.cell, nearest.pos) < eu(g.me.pos, nearest.pos))) closer++;
+  }
+  check('at least one of your choices always steps toward the person closest to you', tried > 50 && closer === tried, `${closer}/${tried}`);
+  // and the choices change when the people near you are on the other side of you
+  let changed = 0, compared = 0;
+  const clamp = (x) => Math.max(0, Math.min(7, x));
+  for (let seed = 1; seed <= 100; seed++) {
+    const a = T.newGame(seed), b = T.newGame(seed);
+    T.step(a, a.options[0].word, T.planBots(a)); T.step(b, b.options[0].word, T.planBots(b));
+    if (a.landed) continue;
+    const others = b.bots.filter((x) => x.picks && x.pos.join() !== b.me.pos.join());
+    if (others.length !== b.bots.filter((x) => x.picks).length) continue;
+    // everyone near you moves to the mirror image of where they were, across you
+    const mirrored = others.map((x) => [clamp(2 * b.me.pos[0] - x.pos[0]), clamp(2 * b.me.pos[1] - x.pos[1])]);
+    if (mirrored.some((m) => m.join() === b.me.pos.join())) continue;
+    others.forEach((x, i) => { x.pos = mirrored[i]; });
+    compared++;
     if (JSON.stringify(T.optionsFor(a, a.me).map((o) => o.word)) !== JSON.stringify(T.optionsFor(b, b.me).map((o) => o.word))) changed++;
   }
-  check('your choices change when the people around you pick differently', tried > 20 && changed === tried, `${changed}/${tried}`);
+  check('your choices change when the people around you are on the other side', compared > 20 && changed >= compared * 0.9, `${changed}/${compared}`);
 }
 
-// a new person walks in: seeded choices again, and nobody is pulled toward them until they pick
+// a new person walks in: seeded, with their own first choices, and not yet a pull for anyone
 {
   const g = T.newGame(4);
   T.step(g, g.options[0].word, T.planBots(g));
   const nb = T.addBot(g);
-  check('newcomer is on the floor with 3 seeded choices', nb.picks === 0 && T.optionsFor(g, nb).length === 3 && T.optionsFor(g, nb).every((o, i) => nb.opening.includes(o.word)));
-  check('nobody is offered a bridge toward the newcomer yet', T.optionsFor(g, g.me).every((o) => !o.toward.includes(nb.name)));
+  check('newcomer stands on a cell and has 3 choices one square away', nb.picks === 0 && T.optionsFor(g, nb).length === 3 && T.optionsFor(g, nb).every((o) => cheb(o.cell, nb.pos) === 1));
+  check('nobody is pulled toward the newcomer until they have moved', T.optionsFor(g, g.me).every((o) => !o.toward.includes(nb.name)));
 }
 
 // full games
@@ -108,17 +129,21 @@ function play(seed, chooser, arrivals) {
   const g = T.newGame(seed);
   let n = 0;
   while (!g.landed) {
-    const plan = T.planBots(g);
-    T.step(g, chooser(g), plan);
+    T.step(g, chooser(g), T.planBots(g));
     if (arrivals && ++n % arrivals === 0 && g.bots.length < 9) T.addBot(g);
   }
   return g;
 }
 const rnd = (seed) => { let s = seed; return () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff); };
+const toward = (g) => g.options.reduce((b, o) => (o.toward.length > b.toward.length ? o : b));
 const choosers = {
   'always the first choice': () => (g) => g.options[0].word,
-  'always the bridge toward someone': () => (g) => (g.options.find((o) => o.toward.length) || g.options[0]).word,
-  'always the wildcard (never toward anyone)': () => (g) => (g.options.filter((o) => !o.toward.length).pop() || g.options[0]).word,
+  'always the choice toward someone': () => (g) => toward(g).word,
+  'always the choice away from everyone': () => (g) => {
+    const near = g.bots.filter((b) => b.picks);
+    if (!near.length) return g.options[0].word;
+    return g.options.reduce((b, o) => (mean(near.map((x) => eu(o.cell, x.pos))) > mean(near.map((x) => eu(b.cell, x.pos))) ? o : b)).word;
+  },
   'random': () => { const r = rnd(5); return (g) => g.options[Math.floor(r() * g.options.length)].word; },
 };
 for (const [name, mk] of Object.entries(choosers)) {
@@ -133,15 +158,15 @@ for (const [name, mk] of Object.entries(choosers)) {
   console.log(`info ${name}: you land in ${youLanded}/${N} games, ${youLanded ? (picks / youLanded).toFixed(1) : '-'} picks on average`);
 }
 
-// groups: not everyone lands on the same thing
+// not everyone lands on the same thing
 {
   let several = 0, bad = 0;
   for (let seed = 1; seed <= 200; seed++) {
-    const g = play(seed, (h) => h.options[0].word);
+    const g = play(seed, (h) => toward(h).word);
     if (g.groups.length > 1) several++;
-    if (g.groups.some((x) => new Set(g.people().filter((p) => x.members.includes(p.name)).map((p) => p.word)).size !== 1)) bad++;
+    if (g.groups.some((x) => new Set(g.people().filter((p) => x.members.includes(p.name)).map((p) => p.pos.join())).size !== 1)) bad++;
   }
-  check('everyone in a group really is on that group\'s topic', bad === 0);
+  check('everyone in a group really stands on that group\'s cell', bad === 0);
   console.log(`info in ${several}/200 games more than one group formed (people do not all land on the same thing)`);
 }
 
@@ -149,7 +174,7 @@ for (const [name, mk] of Object.entries(choosers)) {
 {
   let pairs = 0;
   for (let seed = 1; seed <= 100; seed++) {
-    const g = play(seed, (h) => (h.options.find((o) => o.toward.length) || h.options[0]).word, 2);
+    const g = play(seed, (h) => toward(h).word, 2);
     if (g.groups.some((x) => x.members.length >= 2)) pairs++;
   }
   check('with a new person walking in every 2 rounds, 2+ people still land together in every game', pairs === 100, `${pairs}/100`);

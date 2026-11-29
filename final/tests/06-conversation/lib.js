@@ -146,10 +146,12 @@
   // --- choices -------------------------------------------------------------------
 
   // 3 neighbouring cells fanned around direction index `d`: the 3 closest in angle among the cells you can step to
-  // (so a person against a wall or in a corner still gets 3), skipping cells you have stood on if there are enough others.
-  function fan(p, d) {
+  // (so a person against a wall or in a corner still gets 3), skipping cells you have stood on if there are enough others
+  // (a cell where someone else stands is always fair game: stepping onto them is how you land).
+  function fan(g, p, d) {
     const cells = G.neighbourCells(p.pos).map((c) => ({ c, a: angDiff(angleOf(c[0] - p.pos[0], c[1] - p.pos[1]), angleOf(DIRS[d][0], DIRS[d][1])) }));
-    const fresh = cells.filter((x) => !p.visited.has(key(x.c)));
+    const occupied = new Set(g.people().filter((o) => o !== p && (o.picks > 0 || o.landed)).map((o) => key(o.pos)));
+    const fresh = cells.filter((x) => !p.visited.has(key(x.c)) || occupied.has(key(x.c)));
     const pool = fresh.length >= G.CHOICES ? fresh : cells;
     return pool.sort((x, y) => x.a - y.a || x.c[0] - y.c[0] || x.c[1] - y.c[1]).slice(0, G.CHOICES).map((x) => x.c);
   }
@@ -169,7 +171,7 @@
 
     let best = null;
     for (const d of dirs) {
-      const cells = fan(p, d);
+      const cells = fan(g, p, d);
       if (cells.length < G.CHOICES && cells.length < G.neighbourCells(p.pos).length) continue;
       const words = cells.map((c) => G.wordAt(c));
       for (const q of QUESTIONS) {
