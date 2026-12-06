@@ -1,0 +1,2 @@
+# the page saves snapshots of the debug view and a log here while it runs (they show the floor, and can show people): never commit them
+out/

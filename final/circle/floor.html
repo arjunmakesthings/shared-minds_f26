@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>circle: floor (projector)</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="fonts.js"></script>
+<script>
+// the projector page. it draws exactly what index.html tells it to, and nothing else:
+// black, and white circles / dots. index.html also uses it to calibrate itself (dots, flashes).
+// open it in its own window, put it on the projector, press f (or double-click) for fullscreen.
+const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+const chan = new BroadcastChannel('circle');
+let scene = null, sceneAt = 0;
+
+function draw() {
+  if (canvas.width !== innerWidth || canvas.height !== innerHeight) { canvas.width = innerWidth; canvas.height = innerHeight; }
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!scene || performance.now() - sceneAt > 2000) return;   // index.html stopped talking: black
+  const sx = canvas.width / scene.FW, sy = canvas.height / scene.FH;
+  for (const s of scene.shapes) {
+    ctx.globalAlpha = s.a === undefined ? 1 : Math.max(0, Math.min(1, s.a));
+    ctx.fillStyle = ctx.strokeStyle = '#fff';
+    ctx.lineCap = 'round';
+    if (s.k === 'fill') {
+      const v = Math.round(255 * s.v);
+      ctx.fillStyle = 'rgb(' + v + ',' + v + ',' + v + ')';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    } else if (s.k === 'dot') {
+      ctx.beginPath();
+      ctx.ellipse(s.x * sx, s.y * sy, s.r * sx, s.r * sy, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (s.k === 'ring') {
+      ctx.lineWidth = s.w * sx;
+      ctx.beginPath();
+      ctx.ellipse(s.x * sx, s.y * sy, s.r * sx, s.r * sy, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (s.k === 'line') {
+      ctx.lineWidth = s.w * sx;
+      ctx.beginPath();
+      ctx.moveTo(s.x1 * sx, s.y1 * sy); ctx.lineTo(s.x2 * sx, s.y2 * sy);
+      ctx.stroke();
+    } else if (s.k === 'arrow') {   // a line with a head
+      const a = Math.atan2((s.y2 - s.y1) * sy, (s.x2 - s.x1) * sx), hx = s.x2 * sx, hy = s.y2 * sy, h = s.head * sx;
+      ctx.lineWidth = s.w * sx;
+      ctx.beginPath();
+      ctx.moveTo(s.x1 * sx, s.y1 * sy); ctx.lineTo(hx - Math.cos(a) * h * 0.6, hy - Math.sin(a) * h * 0.6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(hx, hy);
+      ctx.lineTo(hx - Math.cos(a - 0.5) * h, hy - Math.sin(a - 0.5) * h);
+      ctx.lineTo(hx - Math.cos(a + 0.5) * h, hy - Math.sin(a + 0.5) * h);
+      ctx.closePath();
+      ctx.fill();
+    } else if (s.k === 'frame') {   // the edge of the space
+      ctx.lineWidth = s.w * sx;
+      ctx.strokeRect((s.inset + s.w / 2) * sx, (s.inset + s.w / 2) * sy, canvas.width - 2 * (s.inset + s.w / 2) * sx, canvas.height - 2 * (s.inset + s.w / 2) * sy);
+    } else if (s.k === 'text') {   // upright for the bottom edge of the floor, whatever the group does
+      const px = s.size * sy, lh = 1.2 * px;
+      ctx.font = (s.weight || 'bold') + ' ' + px + 'px ' + (s.font || 'Helvetica, Arial, sans-serif');
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const top = s.y * sy - ((s.lines.length - 1) * lh) / 2;
+      s.lines.forEach((line, i) => ctx.fillText(line, s.x * sx, top + i * lh, 2 * s.hw * sx));   // never wider than the box
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+chan.onmessage = (e) => {
+  if (e.data && e.data.type === 'scene') {
+    scene = e.data.scene; sceneAt = performance.now();
+    if (scene.gfont) FONTS.ensure(scene.gfont, draw);   // a Google font: load it here too (draw again when it arrives)
+    draw();
+  }
+};
+
+function hello() { chan.postMessage({ type: 'floor-alive', w: innerWidth, h: innerHeight }); }
+setInterval(() => { hello(); draw(); }, 500);
+addEventListener('resize', () => { hello(); draw(); });
+document.addEventListener('fullscreenchange', () => { hello(); draw(); });
+hello();
+draw();
+
+function fullscreen() { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); }
+addEventListener('keydown', (e) => { if (e.key === 'f') fullscreen(); });
+addEventListener('dblclick', fullscreen);
+</script>
+</body>
+</html>
