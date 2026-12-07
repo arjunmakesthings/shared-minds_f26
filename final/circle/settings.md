@@ -10,7 +10,7 @@ if a change does not show, look at the debug window: it lists the settings it fo
 
 ## the circle round each person
 
-- circle size = 65       # percent. 100 = a circle just clear of the body and arms. lower cuts in, higher is looser
+- circle size = 55       # percent. 100 = a circle just clear of the body and arms. lower cuts in, higher is looser
 - circle width = 2       # thickness of the white line
 
 ## lines, arrows and the frame
@@ -27,14 +27,14 @@ if a change does not show, look at the debug window: it lists the settings it fo
 - font = sans-serif
 - font size = 24         # height of the letters
 - font weight = normal     # bold or normal
-- question seconds = 10   # the question stays this long...
+- question seconds = 12   # the question stays this long...
 - reset seconds = 1     # after the question, the floor must be empty this long before the next round can start (people have to leave and come back)
-- seconds per word = 0.8 # ...plus this for every word ("favorite visual artist?" is about 10 seconds)
+- seconds per word = 0.9 # ...plus this for every word ("favorite visual artist?" is about 10 seconds)
 
 ## ghosts
 
-- still seconds = 20   # a blob that has not moved at all, not even a sway, for this long is taken for a ghost and forgotten (twice as long while a question is on)
-- person contrast = 70   # how different from the empty floor something must be, on average, to count as a person. raise it if patches of floor are taken for people, lower it if people in light clothes are missed
+- still seconds = 5   # a blob that has not moved at all, not even a sway, for this long is taken for a ghost and forgotten (twice as long while a question is on)
+- person contrast = 75   # how different from the empty floor something must be, on average, to count as a person. raise it if patches of floor are taken for people, lower it if people in light clothes are missed
 
 ## the camera
 

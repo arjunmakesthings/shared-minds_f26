@@ -27,13 +27,16 @@
       minArea: 90, minStrong: 12,          // smallest blob (floor pixels) that can be a person
       minContrast: 70,                     // a new person must differ from the empty floor this much on average (settings.md: person contrast)
       ghostMs: 6000,                       // a faint blob that never moves for 6 s is a ghost (anything else: settings.md, still seconds)
-      mergeK: 0.9,                         // blobs closer than this many body radii are one person
+      mergeK: 1.4,                         // a small piece closer than this many body radii to a bigger blob is part of it
       scanFrames: 40,
-      ringK: 1.1,                          // circle radius = this times the distance to the body's farthest point (arms included)
+      ringK: 1.0,                          // circle radius = this times the distance to the body's farthest point (arms included)
       dotCols: 6, dotRows: 4,
-      splitK: 1.55,                        // a blob this many times the size of one person is several people
+      splitK: 1.9,                         // a blob this many times the size of one person is several people (high: better one circle too few than two too many)
       game: {},                            // options for game.js
       maxBlobs: 7, maxBirths: 5,           // this many blobs at once, or new people within 2 s, is an error rather than a crowd
+      maxJumps: 20,                        // this many "impossible jumps" (a blob too far from anyone for a human to have got there) in 1 s is an error too
+      maxGapMs: 1500,                      // no camera picture for this long (page throttled, camera asleep): what we knew is stale, start tracking afresh
+      maxPeople: 8,                        // never follow more people than this (the weakest are dropped)
       noIgnore: false,                     // (tests only) do not ignore our own light
     }, opts);
 
@@ -46,12 +49,12 @@
       calErr: 1, hfc: null, hcf: null, lut: null, coverage: 0, inliers: 0, dots: [], dotNow: null,
       steps: { settle: '', delay: '', locate: '', scan: '' },
       gain: [1, 1, 1], fgFrac: 0, fps: 0, hot: 0, lastScanAt: -1e9, sizeUsed: null, sizeChangedAt: 0,
-      attempt: 0, lit: [], noise: 0, calibrations: 0, holdSettle: false, needExposure: null, events: [], birthTimes: [], lastBorn: 0, stormUntil: 0, storms: [],
+      attempt: 0, lit: [], noise: 0, calibrations: 0, holdSettle: false, needExposure: null, events: [], birthTimes: [], lastBorn: 0, stormUntil: 0, storms: [], jumpTimes: [], lastJumps: 0, gapMs: 0,
     };
     let tracker = TR.createTracker({ minContrast: cfg.minContrast });
     S.tracker = tracker;
     const game = GAME.createGame(cfg.game);
-    S.areaSamples = []; S.refArea = 0;                 // how big one person is (learned from people seen alone)
+    S.areaSamples = []; S.refArea = 0; S.extSamples = []; S.refExt = 0;   // how big one person is (learned from people seen alone)
     S.fakes = []; S.obey = true; S.typicalR = 0;        // pretend people, for testing (they walk along the arrows)
     S.people = []; S.gameInfo = { state: 'idle' };
     S.settings = {};                                    // what settings.md says (in projector pixels); see settings.js
@@ -98,7 +101,7 @@
       S.lut = null; S.hfc = null; S.hcf = null; S.dots = []; S.dotNow = null; S.lit = [];
       S.steps = { settle: '', delay: '', locate: '', scan: '' };
       S.means = []; S.attempt = 0; S.hot = 0;
-      tracker.reset(); game.reset(); S.areaSamples = []; S.refArea = 0;
+      tracker.reset(); game.reset(); S.areaSamples = []; S.refArea = 0; S.extSamples = []; S.refExt = 0;
       show([], t);
       enter('settling', t, why || '');
     }
@@ -341,6 +344,7 @@
       const out = [];
       let nextId = comps.reduce((m, c) => Math.max(m, c.id), 0) + 1;
       for (const c of comps) {
+        if (c.area > 4.5 * S.refArea) continue;   // more than four people in one blob is not a crowd, it is the camera re-exposing: ignore it
         const n = Math.min(4, Math.round(c.area / S.refArea));
         if (c.area > cfg.splitK * S.refArea && n >= 2) {
           const hints = tracker.tracks.filter((tr) => tr.x >= c.x0 - 4 && tr.x <= c.x1 + 4 && tr.y >= c.y0 - 4 && tr.y <= c.y1 + 4).map((tr) => [tr.x, tr.y]);
@@ -357,9 +361,9 @@
       if (tr.length !== 1 || !tr[0].confirmed || tr[0].hits < 30 || comps.length !== 1 || comps[0].split) return;
       const c = comps[0];
       if (c.x0 < 2 || c.y0 < 2 || c.x1 > S.FW - 3 || c.y1 > S.FH - 3 || S.gameInfo.state !== 'idle') return;
-      S.areaSamples.push(c.area);
-      if (S.areaSamples.length > 150) S.areaSamples.shift();
-      if (S.areaSamples.length >= 30) S.refArea = median(S.areaSamples);
+      S.areaSamples.push(c.area); S.extSamples.push(tr[0].ext);
+      if (S.areaSamples.length > 150) { S.areaSamples.shift(); S.extSamples.shift(); }
+      if (S.areaSamples.length >= 30) { S.refArea = median(S.areaSamples); S.refExt = median(S.extSamples); }
     }
 
     function stepFakes(arrows, dt) {   // a pretend stranger who does as the arrow says
@@ -391,6 +395,21 @@
       S.events.push({ event: 'absorbed', t: Math.round(t), why, id: tr.id, x: Math.round(tr.x), y: Math.round(tr.y), contrast: tr.contrast === undefined ? null : Math.round(tr.contrast), still_s: Math.round(tr.staticMs / 1000) });
       const at = tracker.tracks.indexOf(tr);
       if (at >= 0) tracker.tracks.splice(at, 1);
+    }
+
+    // "blob storm": more blobs at once, more new people in 2 s, or more humanly impossible jumps in 1 s than a real room can produce.
+    // that is noise (a flicker, the camera re-adjusting), not a crowd. show nothing, forget everyone, and pause briefly.
+    // the second one within 20 s means the empty-floor picture is wrong: learn it again.
+    function storm(t, why) {
+      S.storms = S.storms.filter((x) => t - x < 20000);
+      S.storms.push(t);
+      S.events.push({ event: 'storm', t: Math.round(t), why, blobs: S.comps ? S.comps.length : 0, people: tracker.tracks.length, again: S.storms.length > 1 });
+      tracker.reset(); game.reset();
+      S.birthTimes = []; S.jumpTimes = []; S.lit = []; S.comps = [];
+      show([], t);
+      S.msg = 'glitch (' + why + '): paused';
+      S.stormUntil = t + 1500 * Math.min(4, S.storms.length);   // (never re-scans: that is what lets somebody who stands there become "floor")
+      S.hotSince = 0;
     }
 
     function tracking(frame, t) {
@@ -426,7 +445,24 @@
       comps = splitBig(comps);
       addContrast(comps);
       S.comps = comps;
+      if (comps.length >= cfg.maxBlobs) { storm(t, comps.length + ' blobs at once'); return; }
+      tracker.cfg.maxR0 = S.refArea ? 1.5 * Math.sqrt(S.refArea / Math.PI) : 0;
+      tracker.cfg.maxExt = S.refExt ? 1.5 * S.refExt : 0;
       tracker.update(comps, t);
+
+      // physics as error detection: people are born at a human rate and never jump
+      for (let k = S.lastBorn; k < tracker.confirms; k++) S.birthTimes.push(t);   // (people who got a circle, not passing specks)
+      S.lastBorn = tracker.confirms;
+      for (let k = S.lastJumps; k < tracker.jumps; k++) S.jumpTimes.push(t);
+      S.lastJumps = tracker.jumps;
+      while (S.birthTimes.length && S.birthTimes[0] < t - 2000) S.birthTimes.shift();
+      while (S.jumpTimes.length && S.jumpTimes[0] < t - 1000) S.jumpTimes.shift();
+      if (S.birthTimes.length >= cfg.maxBirths) { storm(t, S.birthTimes.length + ' new people within 2 s'); return; }
+      if (S.jumpTimes.length >= cfg.maxJumps) { storm(t, S.jumpTimes.length + ' impossible jumps within 1 s'); return; }
+      if (tracker.tracks.length > cfg.maxPeople) {   // too many: keep the ones we are surest of (seen most, longest)
+        tracker.tracks.sort((a, b) => b.hits - a.hits);
+        tracker.tracks.length = cfg.maxPeople;
+      }
       learnSize(comps);
 
       // a "person" that has not moved AT ALL for a while is not a person: real people always sway a little. a faint one is dropped
@@ -441,8 +477,12 @@
       }
 
       // 4. lighting changed for good (everything differs)? then the empty-floor scan is stale: scan again
-      S.hot = S.fgFrac > 0.35 ? S.hot + 1 : 0;
-      if (S.hot > 45 && t - S.lastScanAt > 8000) { beginScan(t); S.msg = 'lighting changed: scanning the empty floor again'; return; }
+      //    a person who fills much of the picture (close to the camera, or the camera re-exposing as they walk in) is NOT a lighting
+      //    change, and scanning with somebody standing there would learn them as floor. so: with a person tracked, only an almost
+      //    total difference counts, and only for a long time; with nobody tracked, a third of the floor differing for a few seconds does.
+      const explained = tracker.tracks.some((tr) => tr.confirmed);
+      if (S.fgFrac > (explained ? 0.75 : 0.35)) { if (!S.hotSince) S.hotSince = t; } else S.hotSince = 0;
+      if (S.hotSince && t - S.hotSince > (explained ? 15000 : 2500) && t - S.lastScanAt > 20000) { S.hotSince = 0; beginScan(t); S.msg = 'lighting changed: scanning the empty floor again'; return; }
 
       // 5. the empty floor keeps learning (lights drift), but never where we lit it, nor under a person
       S.freeze.fill(0);
@@ -519,7 +559,16 @@
     }
 
     function onFrame(frame, t) {
+      S.gapMs = S.t ? t - S.t : 0;
       if (S.t) S.fps += (1000 / Math.max(1, t - S.t) - S.fps) * 0.1;
+      // the camera went quiet for a while (browser throttled the page, camera slept, machine suspended): positions, our own light
+      // log and the speeds we had are all stale. forget them rather than match the first new picture against them.
+      if (S.phase === 'tracking' && S.gapMs > cfg.maxGapMs) {
+        tracker.reset(); game.reset(); S.lit = []; S.birthTimes = []; S.jumpTimes = [];
+        S.weak.fill(0); S.strong.fill(0); S.labels.fill(0);
+        S.events.push({ event: 'gap', t: Math.round(t), ms: Math.round(S.gapMs) });
+        S.stormUntil = t + 500;   // (and let the camera's exposure settle before anything is learned)
+      }
       S.t = t; S.CW = frame.w; S.CH = frame.h; S.frame = frame;
 
       if (S.floor.connected && t - S.floor.lastSeen > 3000) {   // the floor page went away

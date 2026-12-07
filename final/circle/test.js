@@ -196,7 +196,7 @@ for (const [name, simOpts] of [
   ok(extra <= 3, '   ...no ghost blobs from our own circle', extra + ' frames');
   ok(pct(err, 0.5) < 8 && pct(err, 0.95) < 20, '   ...position', 'median ' + pct(err, 0.5).toFixed(1) + ', 95% ' + pct(err, 0.95).toFixed(1) + ' px');
   ok(rmin > 20 && rmax < 100, '   ...circle clears the body, stays bounded', 'radius ' + rmin.toFixed(0) + ' .. ' + rmax.toFixed(0) + ' px (body radius ~30)');
-  ok(stand.length > 30 && pct(stand, 0.02) >= 46 && pct(stand, 0.98) <= 72, '   ...circle sits just round the body (arms reach 61 px; the default circle size is 85% of clear)', 'radius ' + pct(stand, 0.02).toFixed(0) + ' .. ' + pct(stand, 0.98).toFixed(0) + ' px');
+  ok(stand.length > 30 && pct(stand, 0.02) >= 42 && pct(stand, 0.98) <= 72, '   ...circle sits just round the body (arms reach 61 px; the default circle size is 85% of clear)', 'radius ' + pct(stand, 0.02).toFixed(0) + ' .. ' + pct(stand, 0.98).toFixed(0) + ' px');
   ok(headN > 20 && head.length / headN > 0.85, '   ...direction right', Math.round(100 * head.length / headN) + '% of ' + headN);
 }
 
