@@ -172,9 +172,7 @@
         const gx = Math.max(0, Math.max(a.x0, b.x0) - Math.min(a.x1, b.x1)), gy = Math.max(0, Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1));
         const gap = Math.hypot(gx, gy), small = Math.min(a.area, b.area), big = Math.max(a.area, b.area), rBig = Math.max(r[i], r[j]);
         // a small piece close to a big one is part of it (an arm, a bag). two blobs of similar size are two people.
-        // (leaning towards fewer blobs: pieces of similar size that nearly touch are still one body; two people standing that
-        // close are one blob anyway, and splitBig in controller.js cuts it up again once we know how big a person is)
-        if (gap <= 0.4 * rBig || (small < 0.6 * big && gap <= k * rBig)) parent[find(i)] = find(j);
+        if (gap <= 0.15 * rBig || (small < 0.4 * big && gap <= k * rBig)) parent[find(i)] = find(j);
       }
     }
     const groups = new Map();
@@ -190,11 +188,7 @@
       }
       const cx = sx / area, cy = sy / area;
       let rmax = 0, rp = 0;
-      // (a small far-off fragment must not stretch the circle: only pieces that are a real part of the body set its size)
-      for (const c of members) {
-        if (members.length > 1 && c.area < 0.15 * area) continue;
-        rmax = Math.max(rmax, Math.hypot(c.cx - cx, c.cy - cy) + c.rmax); rp = Math.max(rp, Math.hypot(c.cx - cx, c.cy - cy) + c.rp);
-      }
+      for (const c of members) { rmax = Math.max(rmax, Math.hypot(c.cx - cx, c.cy - cy) + c.rmax); rp = Math.max(rp, Math.hypot(c.cx - cx, c.cy - cy) + c.rp); }
       out.push({ id, area, strong, cx, cy, rmax, rp, x0, x1, y0, y1, parts: members.length });
     }
     for (let i = 0; i < labels.length; i++) if (labels[i]) labels[i] = remap[labels[i]];

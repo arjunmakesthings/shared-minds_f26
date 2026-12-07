@@ -196,7 +196,7 @@ for (const [name, simOpts] of [
   ok(extra <= 3, '   ...no ghost blobs from our own circle', extra + ' frames');
   ok(pct(err, 0.5) < 8 && pct(err, 0.95) < 20, '   ...position', 'median ' + pct(err, 0.5).toFixed(1) + ', 95% ' + pct(err, 0.95).toFixed(1) + ' px');
   ok(rmin > 20 && rmax < 100, '   ...circle clears the body, stays bounded', 'radius ' + rmin.toFixed(0) + ' .. ' + rmax.toFixed(0) + ' px (body radius ~30)');
-  ok(stand.length > 30 && pct(stand, 0.02) >= 42 && pct(stand, 0.98) <= 72, '   ...circle sits just round the body (arms reach 61 px; the default circle size is 85% of clear)', 'radius ' + pct(stand, 0.02).toFixed(0) + ' .. ' + pct(stand, 0.98).toFixed(0) + ' px');
+  ok(stand.length > 30 && pct(stand, 0.02) >= 46 && pct(stand, 0.98) <= 72, '   ...circle sits just round the body (arms reach 61 px; the default circle size is 85% of clear)', 'radius ' + pct(stand, 0.02).toFixed(0) + ' .. ' + pct(stand, 0.98).toFixed(0) + ' px');
   ok(headN > 20 && head.length / headN > 0.85, '   ...direction right', Math.round(100 * head.length / headN) + '% of ' + headN);
 }
 
@@ -275,25 +275,6 @@ for (const [name, simOpts] of [
   r.advance(r.t + 4000, () => { if (S.phase === 'settling' || S.phase === 'delay' || S.phase === 'locating') sawRecal = true; });
   ok(sawRecal, 'fullscreen: a changed projector window starts a new calibration');
   ok(Math.abs(S.FH / S.FW - 800 / 1280) < 0.01, '   ...with the new aspect ratio', S.FW + 'x' + S.FH);
-}
-
-// --- 7. physics: nobody moves faster than a human -----------------------------------------------------------------------------------------------
-
-{
-  const TR = require('./tracker.js');
-  const tr = TR.createTracker({});
-  const blob = (x, y) => ({ id: 1, area: 700, cx: x, cy: y, rp: 20, rmax: 24, x0: x - 15, x1: x + 15, y0: y - 15, y1: y + 15 });   // r0 = 15
-  let t = 0;
-  for (let i = 0; i < 20; i++, t += 33) tr.update([blob(100 + i * 0.5, 80)], t);   // walking: ~0.5 radii/s
-  const id = tr.tracks[0].id;
-  ok(tr.tracks.length === 1 && tr.tracks[0].confirmed, 'physics: a person walking is followed');
-  tr.update([blob(140, 80)], t); t += 33;    // 30 px in 33 ms = 60 radii/s: not a human
-  ok(tr.tracks.some((k) => k.id === id && Math.abs(k.x - 100) < 20), '   ...a blob 60 radii/s away is not the same person (the track does not jump)', tr.tracks.map((k) => k.id + '@' + Math.round(k.x)).join(' '));
-  ok(tr.jumps >= 1, '   ...and it is counted as an impossible jump', tr.jumps);
-  const tr2 = TR.createTracker({});
-  t = 0;
-  for (let i = 0; i < 40; i++, t += 33) tr2.update([blob(60 + i * 3, 80)], t);   // 90 px/s = 6 radii/s: a brisk walk
-  ok(tr2.tracks.length === 1 && tr2.tracks[0].id === 1, '   ...but a brisk walk (6 radii/s) keeps the same person', tr2.tracks.length + ' tracks');
 }
 
 console.log(failed ? '\n' + failed + ' FAILED' : '\nall passed');

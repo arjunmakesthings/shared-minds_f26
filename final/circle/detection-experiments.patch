@@ -1,0 +1,316 @@
+diff --git a/final/circle/controller.js b/final/circle/controller.js
+index f7c1679..4531ee0 100644
+--- a/final/circle/controller.js
++++ b/final/circle/controller.js
+@@ -27,13 +27,16 @@
+       minArea: 90, minStrong: 12,          // smallest blob (floor pixels) that can be a person
+       minContrast: 70,                     // a new person must differ from the empty floor this much on average (settings.md: person contrast)
+       ghostMs: 6000,                       // a faint blob that never moves for 6 s is a ghost (anything else: settings.md, still seconds)
+-      mergeK: 0.9,                         // blobs closer than this many body radii are one person
++      mergeK: 1.4,                         // a small piece closer than this many body radii to a bigger blob is part of it
+       scanFrames: 40,
+-      ringK: 1.1,                          // circle radius = this times the distance to the body's farthest point (arms included)
++      ringK: 1.0,                          // circle radius = this times the distance to the body's farthest point (arms included)
+       dotCols: 6, dotRows: 4,
+-      splitK: 1.55,                        // a blob this many times the size of one person is several people
++      splitK: 1.9,                         // a blob this many times the size of one person is several people (high: better one circle too few than two too many)
+       game: {},                            // options for game.js
+       maxBlobs: 7, maxBirths: 5,           // this many blobs at once, or new people within 2 s, is an error rather than a crowd
++      maxJumps: 20,                        // this many "impossible jumps" (a blob too far from anyone for a human to have got there) in 1 s is an error too
++      maxGapMs: 1500,                      // no camera picture for this long (page throttled, camera asleep): what we knew is stale, start tracking afresh
++      maxPeople: 8,                        // never follow more people than this (the weakest are dropped)
+       noIgnore: false,                     // (tests only) do not ignore our own light
+     }, opts);
+ 
+@@ -46,12 +49,12 @@
+       calErr: 1, hfc: null, hcf: null, lut: null, coverage: 0, inliers: 0, dots: [], dotNow: null,
+       steps: { settle: '', delay: '', locate: '', scan: '' },
+       gain: [1, 1, 1], fgFrac: 0, fps: 0, hot: 0, lastScanAt: -1e9, sizeUsed: null, sizeChangedAt: 0,
+-      attempt: 0, lit: [], noise: 0, calibrations: 0, holdSettle: false, needExposure: null, events: [], birthTimes: [], lastBorn: 0, stormUntil: 0, storms: [],
++      attempt: 0, lit: [], noise: 0, calibrations: 0, holdSettle: false, needExposure: null, events: [], birthTimes: [], lastBorn: 0, stormUntil: 0, storms: [], jumpTimes: [], lastJumps: 0, gapMs: 0,
+     };
+     let tracker = TR.createTracker({ minContrast: cfg.minContrast });
+     S.tracker = tracker;
+     const game = GAME.createGame(cfg.game);
+-    S.areaSamples = []; S.refArea = 0;                 // how big one person is (learned from people seen alone)
++    S.areaSamples = []; S.refArea = 0; S.extSamples = []; S.refExt = 0;   // how big one person is (learned from people seen alone)
+     S.fakes = []; S.obey = true; S.typicalR = 0;        // pretend people, for testing (they walk along the arrows)
+     S.people = []; S.gameInfo = { state: 'idle' };
+     S.settings = {};                                    // what settings.md says (in projector pixels); see settings.js
+@@ -98,7 +101,7 @@
+       S.lut = null; S.hfc = null; S.hcf = null; S.dots = []; S.dotNow = null; S.lit = [];
+       S.steps = { settle: '', delay: '', locate: '', scan: '' };
+       S.means = []; S.attempt = 0; S.hot = 0;
+-      tracker.reset(); game.reset(); S.areaSamples = []; S.refArea = 0;
++      tracker.reset(); game.reset(); S.areaSamples = []; S.refArea = 0; S.extSamples = []; S.refExt = 0;
+       show([], t);
+       enter('settling', t, why || '');
+     }
+@@ -341,6 +344,7 @@
+       const out = [];
+       let nextId = comps.reduce((m, c) => Math.max(m, c.id), 0) + 1;
+       for (const c of comps) {
++        if (c.area > 4.5 * S.refArea) continue;   // more than four people in one blob is not a crowd, it is the camera re-exposing: ignore it
+         const n = Math.min(4, Math.round(c.area / S.refArea));
+         if (c.area > cfg.splitK * S.refArea && n >= 2) {
+           const hints = tracker.tracks.filter((tr) => tr.x >= c.x0 - 4 && tr.x <= c.x1 + 4 && tr.y >= c.y0 - 4 && tr.y <= c.y1 + 4).map((tr) => [tr.x, tr.y]);
+@@ -357,9 +361,9 @@
+       if (tr.length !== 1 || !tr[0].confirmed || tr[0].hits < 30 || comps.length !== 1 || comps[0].split) return;
+       const c = comps[0];
+       if (c.x0 < 2 || c.y0 < 2 || c.x1 > S.FW - 3 || c.y1 > S.FH - 3 || S.gameInfo.state !== 'idle') return;
+-      S.areaSamples.push(c.area);
+-      if (S.areaSamples.length > 150) S.areaSamples.shift();
+-      if (S.areaSamples.length >= 30) S.refArea = median(S.areaSamples);
++      S.areaSamples.push(c.area); S.extSamples.push(tr[0].ext);
++      if (S.areaSamples.length > 150) { S.areaSamples.shift(); S.extSamples.shift(); }
++      if (S.areaSamples.length >= 30) { S.refArea = median(S.areaSamples); S.refExt = median(S.extSamples); }
+     }
+ 
+     function stepFakes(arrows, dt) {   // a pretend stranger who does as the arrow says
+@@ -393,6 +397,21 @@
+       if (at >= 0) tracker.tracks.splice(at, 1);
+     }
+ 
++    // "blob storm": more blobs at once, more new people in 2 s, or more humanly impossible jumps in 1 s than a real room can produce.
++    // that is noise (a flicker, the camera re-adjusting), not a crowd. show nothing, forget everyone, and pause briefly.
++    // the second one within 20 s means the empty-floor picture is wrong: learn it again.
++    function storm(t, why) {
++      S.storms = S.storms.filter((x) => t - x < 20000);
++      S.storms.push(t);
++      S.events.push({ event: 'storm', t: Math.round(t), why, blobs: S.comps ? S.comps.length : 0, people: tracker.tracks.length, again: S.storms.length > 1 });
++      tracker.reset(); game.reset();
++      S.birthTimes = []; S.jumpTimes = []; S.lit = []; S.comps = [];
++      show([], t);
++      S.msg = 'glitch (' + why + '): paused';
++      S.stormUntil = t + 1500 * Math.min(4, S.storms.length);   // (never re-scans: that is what lets somebody who stands there become "floor")
++      S.hotSince = 0;
++    }
++
+     function tracking(frame, t) {
+       const n = S.FW * S.FH, W = S.FW, H = S.FH;
+       if (t < S.stormUntil) { show([], t); return; }   // paused after a glitch: nothing shown, nothing learned
+@@ -426,7 +445,24 @@
+       comps = splitBig(comps);
+       addContrast(comps);
+       S.comps = comps;
++      if (comps.length >= cfg.maxBlobs) { storm(t, comps.length + ' blobs at once'); return; }
++      tracker.cfg.maxR0 = S.refArea ? 1.5 * Math.sqrt(S.refArea / Math.PI) : 0;
++      tracker.cfg.maxExt = S.refExt ? 1.5 * S.refExt : 0;
+       tracker.update(comps, t);
++
++      // physics as error detection: people are born at a human rate and never jump
++      for (let k = S.lastBorn; k < tracker.confirms; k++) S.birthTimes.push(t);   // (people who got a circle, not passing specks)
++      S.lastBorn = tracker.confirms;
++      for (let k = S.lastJumps; k < tracker.jumps; k++) S.jumpTimes.push(t);
++      S.lastJumps = tracker.jumps;
++      while (S.birthTimes.length && S.birthTimes[0] < t - 2000) S.birthTimes.shift();
++      while (S.jumpTimes.length && S.jumpTimes[0] < t - 1000) S.jumpTimes.shift();
++      if (S.birthTimes.length >= cfg.maxBirths) { storm(t, S.birthTimes.length + ' new people within 2 s'); return; }
++      if (S.jumpTimes.length >= cfg.maxJumps) { storm(t, S.jumpTimes.length + ' impossible jumps within 1 s'); return; }
++      if (tracker.tracks.length > cfg.maxPeople) {   // too many: keep the ones we are surest of (seen most, longest)
++        tracker.tracks.sort((a, b) => b.hits - a.hits);
++        tracker.tracks.length = cfg.maxPeople;
++      }
+       learnSize(comps);
+ 
+       // a "person" that has not moved AT ALL for a while is not a person: real people always sway a little. a faint one is dropped
+@@ -441,8 +477,12 @@
+       }
+ 
+       // 4. lighting changed for good (everything differs)? then the empty-floor scan is stale: scan again
+-      S.hot = S.fgFrac > 0.35 ? S.hot + 1 : 0;
+-      if (S.hot > 45 && t - S.lastScanAt > 8000) { beginScan(t); S.msg = 'lighting changed: scanning the empty floor again'; return; }
++      //    a person who fills much of the picture (close to the camera, or the camera re-exposing as they walk in) is NOT a lighting
++      //    change, and scanning with somebody standing there would learn them as floor. so: with a person tracked, only an almost
++      //    total difference counts, and only for a long time; with nobody tracked, a third of the floor differing for a few seconds does.
++      const explained = tracker.tracks.some((tr) => tr.confirmed);
++      if (S.fgFrac > (explained ? 0.75 : 0.35)) { if (!S.hotSince) S.hotSince = t; } else S.hotSince = 0;
++      if (S.hotSince && t - S.hotSince > (explained ? 15000 : 2500) && t - S.lastScanAt > 20000) { S.hotSince = 0; beginScan(t); S.msg = 'lighting changed: scanning the empty floor again'; return; }
+ 
+       // 5. the empty floor keeps learning (lights drift), but never where we lit it, nor under a person
+       S.freeze.fill(0);
+@@ -519,7 +559,16 @@
+     }
+ 
+     function onFrame(frame, t) {
++      S.gapMs = S.t ? t - S.t : 0;
+       if (S.t) S.fps += (1000 / Math.max(1, t - S.t) - S.fps) * 0.1;
++      // the camera went quiet for a while (browser throttled the page, camera slept, machine suspended): positions, our own light
++      // log and the speeds we had are all stale. forget them rather than match the first new picture against them.
++      if (S.phase === 'tracking' && S.gapMs > cfg.maxGapMs) {
++        tracker.reset(); game.reset(); S.lit = []; S.birthTimes = []; S.jumpTimes = [];
++        S.weak.fill(0); S.strong.fill(0); S.labels.fill(0);
++        S.events.push({ event: 'gap', t: Math.round(t), ms: Math.round(S.gapMs) });
++        S.stormUntil = t + 500;   // (and let the camera's exposure settle before anything is learned)
++      }
+       S.t = t; S.CW = frame.w; S.CH = frame.h; S.frame = frame;
+ 
+       if (S.floor.connected && t - S.floor.lastSeen > 3000) {   // the floor page went away
+diff --git a/final/circle/test.js b/final/circle/test.js
+index 9f7cfa6..16334ac 100644
+--- a/final/circle/test.js
++++ b/final/circle/test.js
+@@ -196,7 +196,7 @@ for (const [name, simOpts] of [
+   ok(extra <= 3, '   ...no ghost blobs from our own circle', extra + ' frames');
+   ok(pct(err, 0.5) < 8 && pct(err, 0.95) < 20, '   ...position', 'median ' + pct(err, 0.5).toFixed(1) + ', 95% ' + pct(err, 0.95).toFixed(1) + ' px');
+   ok(rmin > 20 && rmax < 100, '   ...circle clears the body, stays bounded', 'radius ' + rmin.toFixed(0) + ' .. ' + rmax.toFixed(0) + ' px (body radius ~30)');
+-  ok(stand.length > 30 && pct(stand, 0.02) >= 46 && pct(stand, 0.98) <= 72, '   ...circle sits just round the body (arms reach 61 px; the default circle size is 85% of clear)', 'radius ' + pct(stand, 0.02).toFixed(0) + ' .. ' + pct(stand, 0.98).toFixed(0) + ' px');
++  ok(stand.length > 30 && pct(stand, 0.02) >= 42 && pct(stand, 0.98) <= 72, '   ...circle sits just round the body (arms reach 61 px; the default circle size is 85% of clear)', 'radius ' + pct(stand, 0.02).toFixed(0) + ' .. ' + pct(stand, 0.98).toFixed(0) + ' px');
+   ok(headN > 20 && head.length / headN > 0.85, '   ...direction right', Math.round(100 * head.length / headN) + '% of ' + headN);
+ }
+ 
+@@ -277,5 +277,24 @@ for (const [name, simOpts] of [
+   ok(Math.abs(S.FH / S.FW - 800 / 1280) < 0.01, '   ...with the new aspect ratio', S.FW + 'x' + S.FH);
+ }
+ 
++// --- 7. physics: nobody moves faster than a human -----------------------------------------------------------------------------------------------
++
++{
++  const TR = require('./tracker.js');
++  const tr = TR.createTracker({});
++  const blob = (x, y) => ({ id: 1, area: 700, cx: x, cy: y, rp: 20, rmax: 24, x0: x - 15, x1: x + 15, y0: y - 15, y1: y + 15 });   // r0 = 15
++  let t = 0;
++  for (let i = 0; i < 20; i++, t += 33) tr.update([blob(100 + i * 0.5, 80)], t);   // walking: ~0.5 radii/s
++  const id = tr.tracks[0].id;
++  ok(tr.tracks.length === 1 && tr.tracks[0].confirmed, 'physics: a person walking is followed');
++  tr.update([blob(140, 80)], t); t += 33;    // 30 px in 33 ms = 60 radii/s: not a human
++  ok(tr.tracks.some((k) => k.id === id && Math.abs(k.x - 100) < 20), '   ...a blob 60 radii/s away is not the same person (the track does not jump)', tr.tracks.map((k) => k.id + '@' + Math.round(k.x)).join(' '));
++  ok(tr.jumps >= 1, '   ...and it is counted as an impossible jump', tr.jumps);
++  const tr2 = TR.createTracker({});
++  t = 0;
++  for (let i = 0; i < 40; i++, t += 33) tr2.update([blob(60 + i * 3, 80)], t);   // 90 px/s = 6 radii/s: a brisk walk
++  ok(tr2.tracks.length === 1 && tr2.tracks[0].id === 1, '   ...but a brisk walk (6 radii/s) keeps the same person', tr2.tracks.length + ' tracks');
++}
++
+ console.log(failed ? '\n' + failed + ' FAILED' : '\nall passed');
+ process.exit(failed ? 1 : 0);
+diff --git a/final/circle/tracker.js b/final/circle/tracker.js
+index 0d1e147..85e593b 100644
+--- a/final/circle/tracker.js
++++ b/final/circle/tracker.js
+@@ -24,9 +24,12 @@
+       suppressK: 2.4,      // a new blob within this many body radii of a person is part of that person
+       stillRadius: 2,      // 'perfectly still': it has not left a circle of this many pixels (real people always sway a little more than that)
+       minContrast: 0,      // a new person needs a blob that differs from the empty floor at least this much on average (0 = no limit)
++      maxSpeed: 14,        // no human moves faster than this many body radii per second (a jog is ~12): anything "faster" is a glitch, not a person
++      maxR0: 0, maxExt: 0, // (set from outside once we know how big one person is) a person never gets bigger than this: 0 = no limit
++      jitterK: 0.8,       // the centre of a blob wobbles by up to this many body radii from frame to frame (an arm comes and goes)
+     }, cfg);
+     const tracks = [];
+-    let nextId = 1;
++    let nextId = 1, jumps = 0, confirms = 0;
+ 
+     function regress(h, t) {   // velocity (px/s) of the points of the last velWindowMs
+       const pts = [];
+@@ -43,6 +46,8 @@
+     function setMotion(tr, t) {
+       const v = regress(tr.hist, t);
+       if (v) { tr.vx = v.vx; tr.vy = v.vy; }
++      const lim = c.maxSpeed * Math.max(tr.r0, 1), sp = Math.hypot(tr.vx, tr.vy);   // a person cannot be faster than a human: it is noise
++      if (sp > lim) { tr.vx *= lim / sp; tr.vy *= lim / sp; }
+       tr.speed = Math.hypot(tr.vx, tr.vy) / Math.max(tr.r0, 1);
+       if (!tr.moving && tr.speed > c.moveHi) tr.moving = true;
+       else if (tr.moving && tr.speed < c.moveLo) tr.moving = false;
+@@ -67,10 +72,19 @@
+ 
+       // match: closest pairs first
+       const pairs = [];
+-      tracks.forEach((tr, ti) => comps.forEach((k, ki) => {
+-        const d = Math.hypot(k.cx - tr.px, k.cy - tr.py);
+-        if (d <= Math.max(c.minGate, c.gateK * tr.r0)) pairs.push({ d, ti, ki });
+-      }));
++      // a blob can only be the same person if getting there is humanly possible: the wobble of the blob's centre, plus the most a
++      // person can walk since we last saw them. a blob further away is somebody else (or noise), never a person who teleported.
++      tracks.forEach((tr, ti) => {
++        let jumped = false;
++        comps.forEach((k, ki) => {
++          const d = Math.hypot(k.cx - tr.px, k.cy - tr.py);
++          const seenAgo = Math.max(0.033, (t - tr.lastSeen) / 1000);
++          const reach = Math.max(c.minGate, Math.min(c.gateK * tr.r0, (c.jitterK + c.maxSpeed * seenAgo) * tr.r0));
++          if (d <= reach) pairs.push({ d, ti, ki });
++          else if (d <= Math.max(c.minGate, c.gateK * tr.r0)) jumped = true;   // would have matched before: an impossible jump
++        });
++        if (jumped && tr.confirmed) jumps++;   // (once per person per frame)
++      });
+       pairs.sort((a, b) => a.d - b.d);
+       const trUsed = new Set(), kUsed = new Set(), match = new Map();
+       for (const p of pairs) {
+@@ -87,13 +101,15 @@
+           const rt = Math.min(1.6 * tr.r0, Math.max(0.6 * tr.r0, r)), et = Math.min(1.6 * tr.ext, Math.max(0.6 * tr.ext, e));
+           tr.r0 += (rt - tr.r0) * (rt > tr.r0 ? 0.25 : 0.04);
+           tr.ext += (et - tr.ext) * (et > tr.ext ? 0.25 : 0.04);
++          if (c.maxR0 > 0) tr.r0 = Math.min(tr.r0, c.maxR0);   // a blob swollen by the camera re-exposing is not a bigger person
++          if (c.maxExt > 0) tr.ext = Math.min(tr.ext, c.maxExt);
+           tr.x = tr.px + (k.cx - tr.px) * c.alpha;
+           tr.y = tr.py + (k.cy - tr.py) * c.alpha;
+           tr.hits++; tr.misses = 0; tr.lastSeen = t; tr.compId = k.id; tr.area = k.area;
+           if (k.contrast !== undefined) tr.contrast = tr.contrast === undefined ? k.contrast : tr.contrast + (k.contrast - tr.contrast) * 0.1;
+           if (Math.hypot(tr.x - tr.anchor.x, tr.y - tr.anchor.y) > c.stillRadius) tr.anchor = { x: tr.x, y: tr.y, t };   // how long it has stayed put: tr.staticMs
+           tr.staticMs = t - tr.anchor.t;
+-          if (tr.hits >= c.confirmHits) tr.confirmed = true;
++          if (tr.hits >= c.confirmHits && !tr.confirmed) { tr.confirmed = true; confirms++; }
+         } else {   // not seen this frame: carry on at the speed it had, slowing down
+           tr.x = tr.px; tr.y = tr.py;
+           tr.vx *= 0.85; tr.vy *= 0.85;
+@@ -113,7 +129,9 @@
+         if (k.contrast !== undefined && k.contrast < c.minContrast) return;   // too faint to be a person: a patch of floor that looks different
+         // part of a person we already follow (an arm that came loose for a moment, a bit of the shadow)? not a new person
+         // (a blob cut out of a bigger one, or about as big as a person, is a person: only small bits are suppressed)
+-        if (!k.split) for (const tr of tracks) if (k.area < 0.5 * tr.area && Math.hypot(k.cx - tr.x, k.cy - tr.y) < c.suppressK * Math.max(tr.r0, tr.ext / 1.3)) return;
++        // (anything smaller than the person it sits next to counts as a piece of them: better to miss a real neighbour than to
++        // give one person two circles)
++        if (!k.split) for (const tr of tracks) if (k.area < 0.9 * tr.area && Math.hypot(k.cx - tr.x, k.cy - tr.y) < c.suppressK * Math.max(tr.r0, tr.ext / 1.3)) return;
+         tracks.push({
+           id: nextId++, confirmed: false, hits: 1, misses: 0, born: t, lastSeen: t, t,
+           x: k.cx, y: k.cy, px: k.cx, py: k.cy, vx: 0, vy: 0, speed: 0, moving: false, heading: null,
+@@ -129,6 +147,13 @@
+         if (tracks.some((b) => b !== a && b.misses === 0 && Math.hypot(a.x - b.x, a.y - b.y) < b.ext)) tracks.splice(i, 1);
+       }
+ 
++      // two tracks whose centres are closer than one body radius are one person seen twice (two real people cannot stand
++      // that close: touching shoulders are about two radii apart). keep the older one, drop the other.
++      for (let i = tracks.length - 1; i >= 0; i--) {
++        const a = tracks[i];
++        if (tracks.some((b) => b !== a && (b.hits > a.hits || (b.hits === a.hits && b.id < a.id)) && Math.hypot(a.x - b.x, a.y - b.y) < Math.max(a.r0, b.r0))) tracks.splice(i, 1);
++      }
++
+       for (let i = tracks.length - 1; i >= 0; i--) {   // forget people who are gone
+         const tr = tracks[i];
+         if (tr.confirmed ? t - tr.lastSeen > c.lostMs : tr.misses >= c.tentativeMiss) tracks.splice(i, 1);
+@@ -136,7 +161,7 @@
+       return tracks;
+     }
+ 
+-    return { tracks, update, cfg: c, reset() { tracks.length = 0; }, get born() { return nextId - 1; } };
++    return { tracks, update, cfg: c, reset() { tracks.length = 0; }, get born() { return nextId - 1; }, get jumps() { return jumps; }, get confirms() { return confirms; } };
+   }
+ 
+   const api = { createTracker };
+diff --git a/final/circle/vision.js b/final/circle/vision.js
+index 35c2137..0d8520b 100644
+--- a/final/circle/vision.js
++++ b/final/circle/vision.js
+@@ -172,7 +172,9 @@
+         const gx = Math.max(0, Math.max(a.x0, b.x0) - Math.min(a.x1, b.x1)), gy = Math.max(0, Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1));
+         const gap = Math.hypot(gx, gy), small = Math.min(a.area, b.area), big = Math.max(a.area, b.area), rBig = Math.max(r[i], r[j]);
+         // a small piece close to a big one is part of it (an arm, a bag). two blobs of similar size are two people.
+-        if (gap <= 0.15 * rBig || (small < 0.4 * big && gap <= k * rBig)) parent[find(i)] = find(j);
++        // (leaning towards fewer blobs: pieces of similar size that nearly touch are still one body; two people standing that
++        // close are one blob anyway, and splitBig in controller.js cuts it up again once we know how big a person is)
++        if (gap <= 0.4 * rBig || (small < 0.6 * big && gap <= k * rBig)) parent[find(i)] = find(j);
+       }
+     }
+     const groups = new Map();
+@@ -188,7 +190,11 @@
+       }
+       const cx = sx / area, cy = sy / area;
+       let rmax = 0, rp = 0;
+-      for (const c of members) { rmax = Math.max(rmax, Math.hypot(c.cx - cx, c.cy - cy) + c.rmax); rp = Math.max(rp, Math.hypot(c.cx - cx, c.cy - cy) + c.rp); }
++      // (a small far-off fragment must not stretch the circle: only pieces that are a real part of the body set its size)
++      for (const c of members) {
++        if (members.length > 1 && c.area < 0.15 * area) continue;
++        rmax = Math.max(rmax, Math.hypot(c.cx - cx, c.cy - cy) + c.rmax); rp = Math.max(rp, Math.hypot(c.cx - cx, c.cy - cy) + c.rp);
++      }
+       out.push({ id, area, strong, cx, cy, rmax, rp, x0, x1, y0, y1, parts: members.length });
+     }
+     for (let i = 0; i < labels.length; i++) if (labels[i]) labels[i] = remap[labels[i]];
