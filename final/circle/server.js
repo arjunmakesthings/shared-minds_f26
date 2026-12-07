@@ -15,6 +15,20 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 fs.mkdirSync(OUT, { recursive: true });
 fs.writeFileSync(path.join(OUT, 'log.jsonl'), '');   // each run starts a fresh log
 
+// left running for weeks, the log and the snapshots must not fill the disk: the log is cut at 20 MB (the old half is kept as
+// log.old.jsonl), and only the newest 60 snapshots are kept
+function tidy() {
+  try {
+    const log = path.join(OUT, 'log.jsonl');
+    if (fs.statSync(log).size > 20e6) { fs.renameSync(log, path.join(OUT, 'log.old.jsonl')); fs.writeFileSync(log, ''); }
+    const pngs = fs.readdirSync(OUT).filter((f) => f.endsWith('.png')).map((f) => ({ f, t: fs.statSync(path.join(OUT, f)).mtimeMs })).sort((a, b) => b.t - a.t);
+    for (const p of pngs.slice(60)) fs.unlinkSync(path.join(OUT, p.f));
+  } catch (e) { /* tidying is never worth a crash */ }
+}
+setInterval(tidy, 60000);
+
+process.on('uncaughtException', (e) => console.error('uncaught:', e && e.message));   // the server must outlive one bad request
+
 function body(req, max = 8e6) {
   return new Promise((resolve, reject) => {
     const chunks = [];
