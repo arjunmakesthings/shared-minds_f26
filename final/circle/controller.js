@@ -440,9 +440,9 @@
         else if (tr.staticMs > stillMs * (playing ? 2.5 : 1)) absorb(tr, t, 'perfectly still for ' + Math.round(tr.staticMs / 1000) + ' s');
       }
 
-      // 4. lighting changed for good (everything differs)? then the empty-floor scan is stale: scan again
-      S.hot = S.fgFrac > 0.35 ? S.hot + 1 : 0;
-      if (S.hot > 45 && t - S.lastScanAt > 8000) { beginScan(t); S.msg = 'lighting changed: scanning the empty floor again'; return; }
+      // 4. (no automatic re-scan of the empty floor, ever: it used to start when a third of the floor differed for 45 frames, but
+      //    that also happened with a person standing close to the camera, and the scan then ruined the tracking. the empty floor
+      //    keeps learning slowly in step 5 instead. to scan again by hand: press c on the debug page.)
 
       // 5. the empty floor keeps learning (lights drift), but never where we lit it, nor under a person
       S.freeze.fill(0);
