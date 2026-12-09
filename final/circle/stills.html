@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>circle: stills (placeholder people)</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #161616; color: #bbb; font: 13px/1.4 -apple-system, Helvetica, Arial, sans-serif; overflow: hidden; }
+    #stage { position: absolute; left: 0; top: 0; bottom: 0; right: 300px; display: flex; align-items: center; justify-content: center; }
+    canvas { display: block; background: #000; cursor: grab; box-shadow: 0 0 0 1px #333; }
+    canvas.drag { cursor: grabbing; }
+    #panel { position: absolute; right: 0; top: 0; bottom: 0; width: 300px; box-sizing: border-box; padding: 14px 16px; overflow-y: auto; background: #1d1d1d; border-left: 1px solid #2c2c2c; }
+    h1 { font-size: 13px; margin: 0 0 2px; color: #eee; font-weight: 600; }
+    .sub { color: #777; margin-bottom: 12px; }
+    .row { display: flex; align-items: center; gap: 8px; margin: 7px 0; }
+    .row > label { width: 92px; color: #888; flex: none; }
+    .row input[type=range] { flex: 1; min-width: 0; }
+    .row .v { width: 30px; text-align: right; color: #888; font-variant-numeric: tabular-nums; }
+    .sec { margin-top: 14px; padding-top: 10px; border-top: 1px solid #2c2c2c; color: #666; text-transform: lowercase; letter-spacing: .04em; }
+    button, select, input[type=number] { background: #2a2a2a; color: #ddd; border: 1px solid #3a3a3a; border-radius: 4px; padding: 5px 9px; font: inherit; }
+    button:hover { background: #333; }
+    button.on { background: #e8e8e8; color: #111; border-color: #e8e8e8; }
+    button.big { width: 100%; padding: 9px; margin-top: 12px; }
+    button.big.on { background: #c33; border-color: #c33; color: #fff; }
+    .proj { padding: 8px 10px; background: #141414; border-radius: 4px; color: #db6; margin-bottom: 10px; }
+    .proj.ok { color: #9a9; }
+    select { width: 100%; }
+    input[type=number] { width: 64px; }
+    .btns { display: flex; flex-wrap: wrap; gap: 6px; }
+    #status { margin-top: 12px; padding: 8px 10px; background: #141414; border-radius: 4px; color: #9a9; min-height: 3em; }
+    #status.warn { color: #db6; }
+    .keys { color: #666; margin-top: 12px; }
+  </style>
+</head>
+<body>
+<div id="stage"><canvas id="c"></canvas></div>
+<div id="panel">
+  <h1>stills: placeholder people</h1>
+  <div class="sub">drag the placeholder people here. the projector page (floor.html) shows what the real game would project for them, so you can photograph the floor.</div>
+  <div id="proj" class="proj">projector: not connected. open floor.html on the projector (./open.sh opens it), then press f in it. close the camera page (index.html): only one page may drive the projector.</div>
+
+  <div class="row"><label>people</label>
+    <button id="minus">&minus;</button><span id="n">2</span><button id="plus">+</button></div>
+
+  <div class="sec">what is shown</div>
+  <div class="btns" id="stageBtns">
+    <button data-stage="gather">circles (+ arrows)</button>
+    <button data-stage="question">question</button>
+  </div>
+  <div class="row" style="margin-top:10px"><label>question</label></div>
+  <div class="row" style="margin-top:0"><select id="q"></select></div>
+  <div class="btns"><button id="shuffle">random question</button><button id="reload">reread settings.md / questions.md</button></div>
+
+  <div class="sec">positions</div>
+  <div class="btns" id="presets">
+    <button data-p="far">far apart</button>
+    <button data-p="side">side by side</button>
+    <button data-p="close">too close (arrows)</button>
+    <button data-p="diag">diagonal</button>
+  </div>
+
+  <div class="sec">sizes (in the 320-wide floor space)</div>
+  <div class="row"><label>person size</label><input id="person" type="range" min="8" max="45" value="18"><span class="v" id="personV"></span></div>
+  <div class="row"><label>circle radius</label><input id="ring" type="range" min="8" max="70" value="22"><span class="v" id="ringV"></span></div>
+
+  <div class="sec">projector</div>
+  <button class="big" id="blank">blank projector (b)</button>
+  <div class="row" style="margin-top:10px"><label>preview</label><input id="showPeople" type="checkbox" checked> <span style="color:#777">draw the placeholder people in this preview (they are never projected)</span></div>
+  <div id="status"></div>
+  <div class="keys">keys: b blank &middot; r / shift+r turn the selected person &middot; 1 2 3 4 number of people &middot; g circles &middot; q question</div>
+</div>
+
+<script src="fonts.js"></script>
+<script src="settings.js"></script>
+<script src="questions.js"></script>
+<script src="game.js"></script>
+<script>
+'use strict';
+// stills: two (or more) placeholder people on a floor, and exactly what the game would project for them.
+// the shapes come from game.js (the real logic), drawn the same way floor.html draws them, in your settings.md look.
+// the scene is sent to floor.html (the projector page) over the same BroadcastChannel the camera page uses, so you can photograph the
+// real floor. open this page through the server (http://localhost:8000/stills.html) so it can read settings.md / questions.md.
+// the projector page tells us its size, so the look (settings.md is in projector pixels) comes out the same as in the real system.
+
+const FW = 320;
+const $ = (id) => document.getElementById(id);
+const cv = $('c'), ctx = cv.getContext('2d');
+const S = {
+  n: 2, stage: 'question', qi: 0, person: 18, ring: 22, showPeople: true, blank: false, projW: 1920, projH: 1080, projSeen: 0,
+  settings: {}, settingsNote: 'settings.md not read yet', questionsNote: '', sel: 0,
+  people: [
+    { fx: 0.30, fy: 0.55, a: -0.5 }, { fx: 0.70, fy: 0.45, a: 2.7 },
+    { fx: 0.50, fy: 0.80, a: -1.6 }, { fx: 0.50, fy: 0.22, a: 1.5 },
+  ],
+};
+const FH = () => Math.max(20, Math.round(FW * S.projH / S.projW));
+const QLIST = () => window.QUESTIONS.QUESTIONS;
+
+// ---- the look: same mapping as controller.js floorStyle(): projector pixels -> floor pixels ----
+function style() {
+  const d = Object.assign({}, window.SETTINGS.DEFAULTS, S.settings), k = FW / S.projW, px = (v) => Math.max(0.2, v * k);
+  return {
+    circleW: px(d.circleWidth), lineW: px(d.lineWidth), arrowW: px(d.arrowWidth), arrowHead: px(d.arrowSize), frameW: px(d.frameWidth),
+    inset: Math.max(0.5, d.frameInset * k), fontPx: px(d.fontSize),
+    fontFamily: d.googleFont ? '"' + d.googleFont + '", ' + d.font : d.font, fontWeight: d.fontWeight,
+    baseMs: d.questionBase * 1000, perWordMs: d.perWord * 1000, resetMs: d.resetSeconds * 1000,
+  };
+}
+
+const measureCtx = document.createElement('canvas').getContext('2d');
+function measure(text, size) {
+  const st = style();
+  measureCtx.font = st.fontWeight + ' 100px ' + st.fontFamily;
+  const m = measureCtx.measureText(text);
+  return ((m && m.width) || text.length * 56) * size / 100;
+}
+
+// ---- what the game projects: run the real game on the placeholder people until it shows what we want ----
+function compute() {
+  const st = style(), H = FH(), list = QLIST();
+  if (S.qi >= list.length) S.qi = 0;
+  const ppl = S.people.slice(0, S.n).map((p, i) => ({ id: i + 1, x: p.fx * FW, y: p.fy * H, r: S.ring, rx: p.fx * FW, ry: p.fy * H, w: st.circleW }));
+  const g = window.GAME.createGame({
+    rng: () => (S.qi + 0.5) / list.length, measure,
+    style: { inset: st.inset, frameW: st.frameW, lineW: st.lineW, arrowW: st.arrowW, arrowHead: st.arrowHead, fontPx: st.fontPx, fontFamily: st.fontFamily, fontWeight: st.fontWeight, baseMs: st.baseMs, perWordMs: st.perWordMs, resetMs: st.resetMs },
+  });
+  let out = null, tq = null;
+  for (let t = 0; t <= 6000; t += 100) {
+    out = g.update(ppl, t, FW, H);
+    if (out.info.state === 'gather' && S.stage === 'gather') break;
+    if (out.info.state === 'question') { if (tq === null) tq = t; if (t >= tq + 1300) break; }   // (1.2 s fade in: wait until it is fully there)
+  }
+  const info = out.info;
+  let msg = '', warn = false;
+  if (S.n < 2) { msg = 'one person: the real system shows nothing. add a second.'; warn = true; }
+  else if (S.stage === 'question' && info.state !== 'question') {
+    msg = 'the game does not show the question for this layout (' + (info.arrows && Object.keys(info.arrows).length ? 'the arrows say who should move' : 'no room for the text') + '). this is what is on the floor instead.'; warn = true;
+  } else if (info.state === 'question') msg = 'question: ' + info.q;
+  else if (info.state === 'gather') msg = 'circles' + (info.arrows && Object.keys(info.arrows).length ? ' with arrows (too close)' : ' (no arrows: far enough apart)') + '. question would be: ' + info.q;
+  return { shapes: out.shapes, ppl, msg, warn };
+}
+
+// ---- drawing: the shapes exactly as floor.html draws them, plus the placeholder people underneath ----
+function drawShapes(c, w, h, shapes) {
+  const sx = w / FW, sy = h / FH();
+  for (const s of shapes) {
+    c.globalAlpha = s.a === undefined ? 1 : Math.max(0, Math.min(1, s.a));
+    c.fillStyle = c.strokeStyle = '#fff';
+    c.lineCap = 'round';
+    if (s.k === 'ring') {
+      c.lineWidth = s.w * sx; c.beginPath(); c.ellipse(s.x * sx, s.y * sy, s.r * sx, s.r * sy, 0, 0, Math.PI * 2); c.stroke();
+    } else if (s.k === 'line') {
+      c.lineWidth = s.w * sx; c.beginPath(); c.moveTo(s.x1 * sx, s.y1 * sy); c.lineTo(s.x2 * sx, s.y2 * sy); c.stroke();
+    } else if (s.k === 'arrow') {
+      const a = Math.atan2((s.y2 - s.y1) * sy, (s.x2 - s.x1) * sx), hx = s.x2 * sx, hy = s.y2 * sy, hd = s.head * sx;
+      c.lineWidth = s.w * sx; c.beginPath(); c.moveTo(s.x1 * sx, s.y1 * sy); c.lineTo(hx - Math.cos(a) * hd * 0.6, hy - Math.sin(a) * hd * 0.6); c.stroke();
+      c.beginPath(); c.moveTo(hx, hy); c.lineTo(hx - Math.cos(a - 0.5) * hd, hy - Math.sin(a - 0.5) * hd); c.lineTo(hx - Math.cos(a + 0.5) * hd, hy - Math.sin(a + 0.5) * hd); c.closePath(); c.fill();
+    } else if (s.k === 'frame') {
+      c.lineWidth = s.w * sx;
+      c.strokeRect((s.inset + s.w / 2) * sx, (s.inset + s.w / 2) * sy, w - 2 * (s.inset + s.w / 2) * sx, h - 2 * (s.inset + s.w / 2) * sy);
+    } else if (s.k === 'text') {
+      const px = s.size * sy, lh = 1.2 * px;
+      c.font = (s.weight || 'bold') + ' ' + px + 'px ' + (s.font || 'Helvetica, Arial, sans-serif');
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      const top = s.y * sy - ((s.lines.length - 1) * lh) / 2;
+      s.lines.forEach((line, i) => c.fillText(line, s.x * sx, top + i * lh, 2 * s.hw * sx));
+    }
+  }
+  c.globalAlpha = 1;
+}
+
+// a person seen from the ceiling: shoulders and a head. dark, so the white projection stays the thing you look at.
+function drawPerson(c, p, sx, sy, light) {
+  const P = S.person * sx;
+  c.save();
+  c.translate(p.fx * FW * sx, p.fy * FH() * sy);
+  c.rotate(p.a);
+  c.fillStyle = light ? '#4d4d4d' : '#2a2a2a';
+  c.beginPath(); c.ellipse(0, 0, 0.55 * P, P, 0, 0, Math.PI * 2); c.fill();          // shoulders (wide across, the person faces +x)
+  c.fillStyle = light ? '#666' : '#3c3c3c';
+  c.beginPath(); c.arc(0.06 * P, 0, 0.42 * P, 0, Math.PI * 2); c.fill();             // head
+  c.restore();
+}
+
+function render(c, w, h, opts) {
+  c.clearRect(0, 0, w, h);
+  c.fillStyle = '#000'; c.fillRect(0, 0, w, h);
+  const sx = w / FW, sy = h / FH();
+  const res = opts.res;
+  if (opts.people) for (let i = 0; i < S.n; i++) drawPerson(c, S.people[i], sx, sy, false);
+  drawShapes(c, w, h, res.shapes);
+  if (opts.editor) {   // handles, not part of the png
+    c.save();
+    for (let i = 0; i < S.n; i++) {
+      const p = S.people[i], x = p.fx * FW * sx, y = p.fy * FH() * sy;
+      c.strokeStyle = i === S.sel ? 'rgba(255,200,60,.9)' : 'rgba(255,255,255,.25)';
+      c.lineWidth = 1; c.setLineDash([4, 4]);
+      c.beginPath(); c.arc(x, y, Math.max(S.person, S.ring) * sx * 1.1, 0, Math.PI * 2); c.stroke();
+      c.setLineDash([]); c.fillStyle = c.strokeStyle; c.font = '11px Helvetica, Arial'; c.textAlign = 'center';
+      c.fillText(String(i + 1), x, y + Math.max(S.person, S.ring) * sx * 1.1 + 13);
+    }
+    c.restore();
+  }
+}
+
+let queued = false;
+function redraw() { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; paint(); }); }
+function paint() {
+  const res = compute();
+  render(ctx, cv.width, cv.height, { editor: true, people: S.showPeople, res });
+  send(res);
+  const el = $('status');
+  el.textContent = res.msg + '   [' + S.settingsNote + (S.questionsNote ? '; ' + S.questionsNote : '') + ']';
+  el.className = res.warn ? 'warn' : '';
+}
+
+function layout() {
+  const aw = innerWidth - 300 - 40, ah = innerHeight - 40, ar = S.projW / S.projH;
+  const w = Math.max(100, Math.min(aw, ah * ar)), h = w / ar, dpr = window.devicePixelRatio || 1;
+  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  redraw();
+}
+
+// ---- the projector: floor.html draws whatever scene it is sent, and goes black if it hears nothing for 2 s ----
+const chan = new BroadcastChannel('circle');
+let lastScene = null;
+function gfont() {
+  const d = Object.assign({}, window.SETTINGS.DEFAULTS, S.settings), w = d.fontWeight;
+  return d.googleFont ? { name: d.googleFont, weight: /^\d+$/.test(w) ? +w : /bold/i.test(w || 'bold') ? 700 : 400 } : null;
+}
+function send(res) {
+  lastScene = { FW, FH: FH(), shapes: S.blank ? [] : res.shapes, gfont: gfont() };
+  chan.postMessage({ type: 'scene', scene: lastScene });
+}
+setInterval(() => {   // keep telling it, so it never goes stale
+  if (lastScene) chan.postMessage({ type: 'scene', scene: lastScene });
+  const ok = performance.now() - S.projSeen < 2500, el = $('proj');
+  el.className = 'proj' + (ok ? ' ok' : '');
+  el.textContent = ok ? 'projector connected: ' + S.projW + ' x ' + S.projH + (S.blank ? ' (blank)' : '') : 'projector: not connected. open floor.html on the projector (./open.sh opens it), then press f in it. close the camera page (index.html): only one page may drive the projector.';
+}, 500);
+chan.onmessage = (e) => {
+  const d = e.data;
+  if (d && d.type === 'floor-alive' && d.w > 0 && d.h > 0) {
+    S.projSeen = performance.now();
+    if (d.w !== S.projW || d.h !== S.projH) { S.projW = d.w; S.projH = d.h; layout(); }
+  }
+};
+
+// ---- settings.md and questions.md (need the server; without it the built-in defaults are used) ----
+function fontReady() { redraw(); }
+function readFiles() {
+  fetch('settings.md', { cache: 'no-store' }).then((r) => (r.ok ? r.text() : Promise.reject())).then((text) => {
+    const p = window.SETTINGS.parse(text);
+    S.settings = p.values;
+    S.settingsNote = 'settings.md read (' + Object.keys(p.values).length + ' values)';
+    if (p.values.googleFont) window.FONTS.ensure({ name: p.values.googleFont, weight: /^\d+$/.test(p.values.fontWeight) ? +p.values.fontWeight : /bold/i.test(p.values.fontWeight || 'bold') ? 700 : 400 }, fontReady);
+    redraw();
+  }).catch(() => { S.settingsNote = 'settings.md not read: open this page through the server for your real look'; redraw(); });
+  fetch('questions.md', { cache: 'no-store' }).then((r) => (r.ok ? r.text() : Promise.reject())).then((text) => {
+    S.questionsNote = window.QUESTIONS.load(text) + ' questions read';
+    if (!S.qPicked) { S.qPicked = true; S.qi = Math.floor(Math.random() * QLIST().length); }   // a random question when the page opens
+    fillQuestions(); redraw();
+  }).catch(() => { S.questionsNote = 'built-in questions'; redraw(); });
+}
+function fillQuestions() {
+  const sel = $('q'), list = QLIST();
+  sel.innerHTML = '';
+  list.forEach((q, i) => { const o = document.createElement('option'); o.value = i; o.textContent = q; sel.appendChild(o); });
+  if (S.qi >= list.length) S.qi = 0;
+  sel.value = S.qi;
+}
+
+// ---- controls ----
+function setStage(s) { S.stage = s; document.querySelectorAll('#stageBtns button').forEach((b) => b.classList.toggle('on', b.dataset.stage === s)); redraw(); }
+function setN(n) { S.n = Math.max(1, Math.min(4, n)); $('n').textContent = S.n; if (S.sel >= S.n) S.sel = 0; redraw(); }
+function setPreset(k) {
+  const P = S.people, c = Math.max(S.ring, 1);
+  const place = (arr) => arr.forEach((v, i) => { P[i].fx = v[0]; P[i].fy = v[1]; });
+  const H = FH(), d = (2 * c + 2) / FW;   // touching circles, as a fraction of the width
+  if (k === 'far') place([[0.28, 0.52], [0.72, 0.48], [0.5, 0.8], [0.5, 0.2]]);
+  if (k === 'side') place([[0.5 - 0.09, 0.5], [0.5 + 0.09, 0.5], [0.5, 0.8], [0.5, 0.2]]);
+  if (k === 'close') place([[0.5 - d * 0.42, 0.5], [0.5 + d * 0.42, 0.5], [0.5, 0.8], [0.5, 0.2]]);
+  if (k === 'diag') place([[0.25, 0.28], [0.75, 0.72], [0.75, 0.28], [0.25, 0.72]]);
+  void H; redraw();
+}
+
+$('plus').onclick = () => setN(S.n + 1);
+$('minus').onclick = () => setN(S.n - 1);
+document.querySelectorAll('#stageBtns button').forEach((b) => { b.onclick = () => setStage(b.dataset.stage); });
+document.querySelectorAll('#presets button').forEach((b) => { b.onclick = () => setPreset(b.dataset.p); });
+$('q').onchange = (e) => { S.qi = +e.target.value; redraw(); };
+$('shuffle').onclick = () => { S.qi = Math.floor(Math.random() * QLIST().length); $('q').value = S.qi; redraw(); };
+$('reload').onclick = readFiles;
+$('person').oninput = (e) => { S.person = +e.target.value; $('personV').textContent = S.person; redraw(); };
+$('ring').oninput = (e) => { S.ring = +e.target.value; $('ringV').textContent = S.ring; redraw(); };
+$('showPeople').onchange = (e) => { S.showPeople = e.target.checked; redraw(); };
+function toggleBlank() { S.blank = !S.blank; $('blank').classList.toggle('on', S.blank); $('blank').textContent = S.blank ? 'projector is blank: click to show again (b)' : 'blank projector (b)'; redraw(); }
+$('blank').onclick = toggleBlank;
+
+// drag the people
+let dragging = -1;
+function pick(e) {
+  const r = cv.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+  let best = -1, bd = 1e9;
+  for (let i = 0; i < S.n; i++) {
+    const dx = (S.people[i].fx - fx) * FW, dy = (S.people[i].fy - fy) * FH(), d = Math.hypot(dx, dy);
+    if (d < Math.max(S.person, S.ring) * 1.3 && d < bd) { bd = d; best = i; }
+  }
+  return { i: best, fx, fy };
+}
+cv.addEventListener('pointerdown', (e) => {
+  const p = pick(e);
+  if (p.i >= 0) { dragging = p.i; S.sel = p.i; cv.classList.add('drag'); cv.setPointerCapture(e.pointerId); redraw(); }
+});
+cv.addEventListener('pointermove', (e) => {
+  if (dragging < 0) return;
+  const r = cv.getBoundingClientRect();
+  S.people[dragging].fx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  S.people[dragging].fy = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+  redraw();
+});
+cv.addEventListener('pointerup', () => { dragging = -1; cv.classList.remove('drag'); });
+addEventListener('keydown', (e) => {
+  if (/^(input|select|textarea)$/i.test(e.target.tagName) && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
+  if (e.key === 'b') toggleBlank();
+  else if (e.key === 'r' || e.key === 'R') { S.people[S.sel].a += (e.shiftKey ? -1 : 1) * Math.PI / 12; redraw(); }
+  else if (e.key === 'g') setStage('gather');
+  else if (e.key === 'q') setStage('question');
+  else if (/^[1-4]$/.test(e.key)) setN(+e.key);
+});
+addEventListener('resize', layout);
+
+$('personV').textContent = S.person; $('ringV').textContent = S.ring;
+fillQuestions();
+setStage('question');
+layout();
+readFiles();
+</script>
+</body>
+</html>
